@@ -39,16 +39,47 @@ def resize_and_pad(image, size=512):
     return padded
 
 
-def read_dicom(path):
+JPEG2000_LOSSLESS = "1.2.840.10008.1.2.4.90"
+
+
+def register_gpu_decoder():
+    """Register nvImageCodec once in each isolated GPU process."""
+    from nvidia.nvimgcodec.tools.dicom import pydicom_plugin
+    from pydicom.pixels import get_decoder
+
+    pydicom_plugin.register()
+    plugins = get_decoder(JPEG2000_LOSSLESS).available_plugins
+    gpu_plugin = next((p for p in plugins if "nvimgcodec" in p), None)
+    if gpu_plugin is None:
+        raise RuntimeError("nvImageCodec JPEG 2000 decoder is unavailable.")
+    return gpu_plugin
+
+
+def decode_pixels(ds, gpu_plugin):
+    """Use the validated GPU codec only for lossless JPEG 2000."""
+    from pydicom.pixels import get_decoder, pixel_array
+
+    uid = ds.file_meta.TransferSyntaxUID
+    if uid == JPEG2000_LOSSLESS and gpu_plugin is not None:
+        return pixel_array(ds, decoding_plugin=gpu_plugin)
+    if uid.is_compressed:
+        # Explicitly exclude nvImageCodec for other formats, even after registration.
+        plugins = get_decoder(uid).available_plugins
+        cpu_plugins = [p for p in plugins if "nvimgcodec" not in p]
+        if not cpu_plugins:
+            raise RuntimeError(f"No CPU decoder available for {uid}.")
+        plugin = "pylibjpeg" if "pylibjpeg" in cpu_plugins else cpu_plugins[0]
+        return pixel_array(ds, decoding_plugin=plugin)
+    return pixel_array(ds)
+
+
+def read_dicom(path, gpu_plugin=None):
     """Decode native pixels and use the first recorded DICOM window, if present."""
     import pydicom
-    try:
-        from pydicom.pixels import apply_modality_lut, apply_windowing
-    except ImportError:  # Compatibility with pydicom 2.x
-        from pydicom.pixel_data_handlers.util import apply_modality_lut, apply_windowing
+    from pydicom.pixels import apply_modality_lut, apply_windowing
 
     ds = pydicom.dcmread(path)
-    pixels = ds.pixel_array
+    pixels = decode_pixels(ds, gpu_plugin)
     if pixels.ndim != 2:
         raise ValueError(f"Expected a single grayscale frame, got {pixels.shape}")
     pixels = apply_modality_lut(pixels, ds)
@@ -57,8 +88,8 @@ def read_dicom(path):
     return normalize_pixels(pixels, str(ds.PhotometricInterpretation).upper())
 
 
-def preprocess_dicom(path, size=512):
+def preprocess_dicom(path, size=512, gpu_plugin=None):
     """Return one ImageNet-normalized float32 tensor array of shape (3, size, size)."""
-    image = resize_and_pad(read_dicom(path), size=size)
+    image = resize_and_pad(read_dicom(path, gpu_plugin=gpu_plugin), size=size)
     image = np.repeat(image[None, :, :], 3, axis=0)
     return ((image - IMAGENET_MEAN) / IMAGENET_STD).astype(np.float32, copy=False)

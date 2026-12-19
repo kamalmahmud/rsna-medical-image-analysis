@@ -1,10 +1,17 @@
 """Extract and validate frozen image-only ResNet-18 features."""
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from src.prepocessing import preprocess_dicom
+from src.prepocessing import preprocess_dicom, register_gpu_decoder
 
 
 def load_manifest(path):
@@ -23,12 +30,13 @@ def load_manifest(path):
 
 
 class CCDataset:
-    """returns only a pixel tensor array and row index."""
+    """Map-style PyTorch dataset; returns only a pixel tensor array and row index."""
 
-    def __init__(self, manifest, data_root, image_size):
+    def __init__(self, manifest, data_root, image_size, gpu_plugin):
         self.image_keys = list(manifest[["patient_id", "image_id"]].itertuples(index=False, name=None))
         self.data_root = Path(data_root)
         self.image_size = image_size
+        self.gpu_plugin = gpu_plugin
 
     def __len__(self):
         return len(self.image_keys)
@@ -37,7 +45,7 @@ class CCDataset:
         patient_id, image_id = self.image_keys[index]
         path = self.data_root / "train_images" / patient_id / f"{image_id}.dcm"
         try:
-            image = preprocess_dicom(path, size=self.image_size)
+            image = preprocess_dicom(path, size=self.image_size, gpu_plugin=self.gpu_plugin)
         except Exception as exc:
             raise RuntimeError(f"Could not decode/preprocess {path}") from exc
         return image, index
@@ -57,12 +65,13 @@ def build_backbone(device):
     return backbone
 
 
-def extract_features(backbone, dataset, device, batch_size, num_workers):
+def extract_features(backbone, dataset, device, batch_size):
+    """Extract exactly one 512-dimensional vector for each manifest row."""
     import torch
     from torch.utils.data import DataLoader
 
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False,
-                        num_workers=num_workers, pin_memory=device.type == "cuda")
+                        num_workers=0, pin_memory=device.type == "cuda")
     features = np.empty((len(dataset), 512), dtype=np.float32)
     seen = np.zeros(len(dataset), dtype=bool)
 
@@ -105,36 +114,140 @@ def save_feature_cache(path, features, manifest):
     validate_feature_cache(path, manifest)
 
 
-def run_feature_extraction(data_root, manifest_path, output_path, image_size=512,
-                           batch_size=16, num_workers=2):
-    """Run full-image extraction using the existing patient splits."""
+def run_gpu_worker(data_root, manifest_path, output_path, image_size, batch_size, rank):
+    """One shard, one visible GPU; GPU decoding stays in this process."""
     import torch
 
-    if not torch.cuda.is_available():
-        raise RuntimeError("Enable a GPU accelerator in Kaggle.")
-    if not (Path(data_root) / "train_images").is_dir():
-        raise FileNotFoundError("Check the RSNA DATA_ROOT path.")
-    device = torch.device("cuda")
-    manifest = load_manifest(manifest_path)
-    dataset = CCDataset(manifest, data_root, image_size)
+    if torch.cuda.device_count() != 1:
+        raise RuntimeError("Each worker must see exactly one CUDA device.")
+    device = torch.device("cuda:0")
+    torch.cuda.set_device(device)
+    print(f"GPU: {torch.cuda.get_device_name(device)}", flush=True)
 
-    first_train = int(np.flatnonzero(manifest["split"].eq("train").to_numpy())[0])
-    sample, _ = dataset[first_train]
-    assert sample.shape == (3, image_size, image_size)
-    assert sample.dtype == np.float32 and np.isfinite(sample).all()
-    print("Preprocessed training image:", sample.shape)
-
+    manifest = load_manifest(manifest_path).iloc[rank::2].reset_index(drop=True)
+    gpu_plugin = register_gpu_decoder()
+    dataset = CCDataset(manifest, data_root, image_size, gpu_plugin)
     backbone = build_backbone(device)
-    with torch.inference_mode():
-        probe = backbone(torch.from_numpy(sample).unsqueeze(0).to(device))
-    assert probe.shape == (1, 512)
-    print("Feature dimension:", probe.shape[1])
-
-    features = extract_features(backbone, dataset, device, batch_size, num_workers)
+    features = extract_features(backbone, dataset, device, batch_size)
     save_feature_cache(output_path, features, manifest)
+
+
+def _stream_worker_output(process, rank):
+    for line in process.stdout:
+        print(f"[GPU {rank}] {line.rstrip()}", flush=True)
+
+
+def _run_workers(data_root, manifest_path, shard_paths, image_size, batch_size, gpu_ids):
+    """Use separate Python interpreters with disjoint CUDA visibility."""
+    repo_root = Path(__file__).resolve().parents[1]
+    processes, readers = [], []
+    try:
+        for rank, gpu_id in enumerate(gpu_ids):
+            env = os.environ.copy()
+            env["CUDA_VISIBLE_DEVICES"] = gpu_id
+            args = [
+                sys.executable, "-u", "-m", "src.features",
+                "--data-root", str(data_root),
+                "--manifest-path", str(manifest_path),
+                "--output-path", str(shard_paths[rank]),
+                "--image-size", str(image_size),
+                "--batch-size", str(batch_size),
+                "--rank", str(rank),
+            ]
+            process = subprocess.Popen(
+                args, cwd=repo_root, env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, bufsize=1,
+            )
+            processes.append(process)
+            reader = threading.Thread(
+                target=_stream_worker_output, args=(process, rank), daemon=True
+            )
+            reader.start()
+            readers.append(reader)
+
+        while True:
+            statuses = [p.poll() for p in processes]
+            for rank, status in enumerate(statuses):
+                if status is not None and status != 0:
+                    raise RuntimeError(f"GPU worker {rank} failed (exit {status}).")
+            if all(status == 0 for status in statuses):
+                break
+            time.sleep(0.5)
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+        for process in processes:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        for reader in readers:
+            reader.join()
+        for process in processes:
+            process.stdout.close()
+
+
+def merge_shards(shard_paths, manifest):
+    """Validate each shard's image keys and restore the exact manifest order."""
+    features = np.empty((len(manifest), 512), dtype=np.float32)
+    for rank, path in enumerate(shard_paths):
+        validate_feature_cache(path, manifest.iloc[rank::2])
+        with np.load(path, allow_pickle=False) as shard:
+            features[rank::2] = shard["features"]
+    return features
+
+
+def run_feature_extraction(data_root, manifest_path, output_path, image_size=512,
+                           batch_size=16):
+    """Extract full-image features on two GPUs, without changing the split."""
+    import torch
+    from torchvision.models import ResNet18_Weights
+
+    if torch.cuda.device_count() != 2:
+        raise RuntimeError("Select GPU T4 x2 in Kaggle.")
+    data_root = Path(data_root).resolve()
+    manifest_path = Path(manifest_path).resolve()
+    output_path = Path(output_path).resolve()
+    if not (data_root / "train_images").is_dir():
+        raise FileNotFoundError("Check the RSNA DATA_ROOT path.")
+    if output_path.suffix != ".npz":
+        raise ValueError("Feature cache must use the .npz extension.")
+    manifest = load_manifest(manifest_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Respect an existing CUDA_VISIBLE_DEVICES mapping rather than assuming IDs.
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    gpu_ids = visible.split(",") if visible else ["0", "1"]
+    if len(gpu_ids) != 2 or len(set(gpu_ids)) != 2:
+        raise RuntimeError(f"Expected two distinct visible GPU IDs, got {gpu_ids}.")
+
+    # Cache official weights once before launching two workers.
+    ResNet18_Weights.IMAGENET1K_V1.get_state_dict(progress=True, check_hash=True)
+    with tempfile.TemporaryDirectory(prefix="cc_shards_", dir=output_path.parent) as tmp:
+        shard_paths = [Path(tmp) / f"shard_{rank}.npz" for rank in range(2)]
+        _run_workers(data_root, manifest_path, shard_paths, image_size, batch_size, gpu_ids)
+        features = merge_shards(shard_paths, manifest)
+        # Publish only a complete, validated cache.
+        staged_path = Path(tmp) / "cc_features.npz"
+        save_feature_cache(staged_path, features, manifest)
+        staged_path.replace(output_path)
 
     return {
         "image_counts": manifest["split"].value_counts().reindex(["train", "val", "test"]),
         "feature_shape": features.shape,
         "cache_path": str(output_path),
     }
+
+
+if __name__ == "__main__":
+    # Entry point for the two isolated subprocesses, not notebook logic.
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--manifest-path", type=Path, required=True)
+    parser.add_argument("--output-path", type=Path, required=True)
+    parser.add_argument("--image-size", type=int, required=True)
+    parser.add_argument("--batch-size", type=int, required=True)
+    parser.add_argument("--rank", type=int, choices=[0, 1], required=True)
+    run_gpu_worker(**vars(parser.parse_args()))
