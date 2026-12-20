@@ -67,8 +67,8 @@ def aggregate_breast_scores(image_rows, scores):
     return breasts
 
 
-def train_head(features, manifest, *, seed, learning_rate, batch_size, epochs):
-    """Fit a single linear layer on training images; select by validation BCE."""
+def train_head(features, manifest, *, seed, learning_rate, batch_size, epochs, train_weights=None):
+    """Fit a linear layer with optional train-only weights; select by ordinary validation BCE."""
     import torch
     from torch import nn
     from torch.utils.data import DataLoader, TensorDataset
@@ -88,10 +88,18 @@ def train_head(features, manifest, *, seed, learning_rate, batch_size, epochs):
     if len(np.unique(labels[train])) != 2:
         raise ValueError("Both training classes are required.")
 
-    train_data = TensorDataset(
+    tensors = (
         torch.from_numpy(features[train]),
         torch.from_numpy(labels[train]),
     )
+    if train_weights is not None:
+        train_weights = np.asarray(train_weights, dtype=np.float32)
+        if train_weights.shape != (int(train.sum()),):
+            raise ValueError("Expected one weight per training image, in manifest order.")
+        if not np.isfinite(train_weights).all() or not (train_weights > 0).all():
+            raise ValueError("Training weights must be finite and positive.")
+        tensors += (torch.from_numpy(train_weights),)
+    train_data = TensorDataset(*tensors)
     loader = DataLoader(
         train_data, batch_size=batch_size, shuffle=True,
         generator=torch.Generator().manual_seed(seed),
@@ -110,10 +118,18 @@ def train_head(features, manifest, *, seed, learning_rate, batch_size, epochs):
     for epoch in range(1, epochs + 1):
         head.train()
         train_loss = 0.0
-        for x, y in loader:
-            x, y = x.to(device), y.to(device)
+        for batch in loader:
+            x, y = batch[0].to(device), batch[1].to(device)
             optimizer.zero_grad()
-            loss = criterion(head(x).squeeze(-1), y)
+            logits = head(x).squeeze(-1)
+            if train_weights is None:
+                loss = criterion(logits, y)
+            else:
+                weights = batch[2].to(device)
+                per_image_loss = nn.functional.binary_cross_entropy_with_logits(
+                    logits, y, reduction="none"
+                )
+                loss = (weights * per_image_loss).mean()
             if not torch.isfinite(loss):
                 raise RuntimeError("Non-finite training loss.")
             loss.backward()
