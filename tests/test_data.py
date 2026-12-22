@@ -1,8 +1,4 @@
-"""Validate the CSV outputs from Step 1.1 against the original RSNA train.csv.
-
-Usage:
-    python tests/test_data_outputs.py --train-csv /path/to/train.csv --artifacts-dir /path/to/artifacts
-"""
+"""Validate the CSV outputs from Step 1.1 against the original RSNA train.csv"""
 import argparse
 from math import ceil
 from pathlib import Path

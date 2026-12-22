@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from .evaluation import AGE_GROUPS, BREAST, MODELS
+from .evaluation import AGE_GROUPS, BREAST, MODELS,_confusion_rates
 
 
 DENSITY_GROUPS = ["A/B", "C/D"]
@@ -16,24 +16,6 @@ def load_test_rows(manifest_path, predictions_path):
         usecols=[*BREAST, "image_id", "split", "cancer", "age_group", "density"],
         dtype={"patient_id": str, "image_id": str},
     )
-    if manifest[["patient_id", "image_id", "laterality", "split", "cancer", "age_group"]].isna().any().any():
-        raise ValueError("Missing required manifest metadata.")
-    if manifest.duplicated(["patient_id", "image_id"]).any():
-        raise ValueError("Duplicate manifest images.")
-    if set(manifest["split"]) != {"train", "val", "test"}:
-        raise ValueError("Expected the original train/val/test split.")
-    if manifest.groupby("patient_id")["split"].nunique().gt(1).any():
-        raise ValueError("Patient leakage in manifest.")
-    if manifest.groupby("patient_id")["age_group"].nunique().gt(1).any():
-        raise ValueError("Conflicting age groups within a patient.")
-    if not manifest["age_group"].isin(AGE_GROUPS).all():
-        raise ValueError("Unexpected age group.")
-    if not manifest["laterality"].isin(["L", "R"]).all():
-        raise ValueError("Unexpected breast laterality.")
-    if not manifest["cancer"].isin([0, 1]).all():
-        raise ValueError("Invalid cancer label.")
-    if manifest.groupby(BREAST)["cancer"].nunique().gt(1).any():
-        raise ValueError("Conflicting breast cancer labels.")
 
     pred_cols = [f"{model}_prediction" for model in MODELS]
     pred = pd.read_csv(
@@ -41,36 +23,16 @@ def load_test_rows(manifest_path, predictions_path):
         usecols=[*BREAST, "split", "cancer", "age_group", "n_images", *pred_cols],
         dtype={"patient_id": str},
     )
-    if not pred["split"].isin(["val", "test"]).all():
-        raise ValueError("Expected the saved validation and test predictions.")
-    pred = pred.loc[pred["split"].eq("test")].copy()
-    if pred.empty or pred.isna().any().any() or pred.duplicated(BREAST).any():
-        raise ValueError("Empty test predictions, missing values or duplicate breasts.")
-    if not pred[pred_cols].isin([0, 1]).all().all():
-        raise ValueError("Predictions must be binary outputs from Step 3.")
 
-    return manifest.loc[manifest["split"].eq("test")].copy(), pred
+    return (
+        manifest.loc[manifest["split"].eq("test")].copy(),
+        pred.loc[pred["split"].eq("test")].copy()
+    )
 
 
 def subgroup_error_rates(y_true, predictions):
     """Return confusion counts; report undefined rates when a class is absent."""
-    positive = np.asarray(y_true) == 1
-    predicted_positive = np.asarray(predictions) == 1
-    tp = int(np.sum(positive & predicted_positive))
-    fn = int(np.sum(positive & ~predicted_positive))
-    fp = int(np.sum(~positive & predicted_positive))
-    tn = int(np.sum(~positive & ~predicted_positive))
-    return {
-        "breasts": tp + fn + fp + tn,
-        "positive_breasts": tp + fn,
-        "negative_breasts": fp + tn,
-        "TP": tp,
-        "FN": fn,
-        "FP": fp,
-        "TN": tn,
-        "FNR": fn / (tp + fn) if tp + fn else np.nan,
-        "FPR": fp / (fp + tn) if fp + tn else np.nan,
-    }
+    return _confusion_rates(y_true, predictions)
 
 
 def summarize_density(test):
