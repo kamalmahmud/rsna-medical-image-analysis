@@ -1,1 +1,225 @@
-# rsna-medical-image-analysis
+# RSNA Breast Cancer Detection — Age-Group Fairness
+
+This project investigates false-negative rate disparities between patients under 60 and patients aged 60 or older, and whether age-group reweighting reduces those disparities.
+
+Dataset: [RSNA Screening Mammography Breast Cancer Detection (Kaggle)](https://www.kaggle.com/competitions/rsna-breast-cancer-detection/data)
+
+## Table of contents
+
+1. [Repository structure](#1-repository-structure)
+2. [Hardware and environment](#2-hardware-and-environment)
+3. [Data setup](#3-data-setup)
+4. [Experiment pipeline](#4-experiment-pipeline)
+5. [Reproducing the experiment](#5-reproducing-the-experiment)
+6. [Generated outputs](#6-generated-outputs)
+
+## 1. Repository structure
+
+```text
+rsna-medical-image-analysis/
+├── src/
+│   ├── data.py                 # CC cohort preparation and patient split
+│   ├── preprocessing.py        # DICOM preprocessing
+│   ├── features.py              # Frozen ResNet-18 feature extraction
+│   ├── baseline.py              # Baseline classification head
+│   ├── age_reweighted.py        # Age-reweighted classification head
+│   ├── evaluation.py            # Breast-level metrics and bootstrap
+│   └── density_analysis.py      # Exploratory breast density analysis
+├── tests/
+│   └── test_data.py             # Cohort and split validation
+├── requirements.txt
+├── run.ipynb                    # Experiment entry point
+└── README.md
+```
+
+## 2. Hardware and environment
+
+- The experiments were conducted using Kaggle Notebooks.
+- One NVIDIA CUDA-compatible GPU is required for extracting features from DICOM images.
+- The classification heads can also be trained on CPU when using an existing feature cache.
+- Python dependencies are listed in `requirements.txt`.
+
+### 2.1. Local installation (Linux/WSL2)
+
+```bash
+git clone https://github.com/kamalmahmud/rsna-medical-image-analysis.git
+cd rsna-medical-image-analysis
+
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+Install CUDA-compatible PyTorch and torchvision following the [PyTorch installation guide](https://pytorch.org/get-started/locally/), matching the versions in `requirements.txt` where specified. Then install the remaining dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+python -c "import torch; print(torch.cuda.is_available())"
+```
+
+Confirm that the GPU check returns `True` before extracting features. Install JupyterLab if it is not already available.
+
+### 2.2. Kaggle setup
+
+1. Create a Kaggle notebook and upload `run.ipynb`.
+2. Enable a GPU accelerator.
+3. Attach this repository and the RSNA competition dataset as notebook inputs.
+4. Install any missing dependencies from `requirements.txt` using the actual mounted repository path, for example:
+
+```python
+%pip install -r /kaggle/input/datasets/kamalalqedra/rnsa-task/RNSA_task/requirements.txt
+```
+
+Internet access may be required for package installation and the initial download of the ImageNet weights. Use a compatible CUDA-enabled PyTorch installation.
+
+## 3. Data setup
+
+### 3.1. RSNA dataset
+
+Obtain access to the [RSNA competition training data](https://www.kaggle.com/competitions/rsna-breast-cancer-detection/data).
+
+For local execution, arrange the files as follows:
+
+```text
+data/
+└── rsna/
+    ├── train.csv
+    └── train_images/
+        └── <patient_id>/
+            └── <image_id>.dcm
+```
+
+Only `train.csv` is needed from the original dataset when using a compatible precomputed feature cache. The training mammograms are needed for fresh feature extraction.
+
+### 3.2. Precomputed features (optional)
+
+To skip feature extraction, use `cc_features.npz` from the [feature cache dataset](https://www.kaggle.com/datasets/kamalalqedra/features) if access is available.
+
+- **Kaggle:** attach the feature dataset as an input.
+- **Local:** download the cache into `data/features/cc_features.npz`.
+
+With the [authenticated Kaggle CLI](https://github.com/Kaggle/kaggle-cli), the optional cache can be downloaded using:
+
+```bash
+kaggle datasets download kamalalqedra/features -p data/features --unzip
+```
+
+If the cache is unavailable, follow the fresh-extraction procedure in Section 5.2. Do not use a cache from a different cohort, image order or preprocessing configuration.
+
+### 3.3. Configure paths
+
+Edit the configuration cell in `run.ipynb`.
+
+**Local:**
+
+```python
+REPO_ROOT = Path.cwd()
+DATA_ROOT = REPO_ROOT / "data" / "rsna"
+OUTPUT_DIR = REPO_ROOT / "artifacts"
+CACHED_FEATURES_PATH = REPO_ROOT / "data" / "features" / "cc_features.npz"
+```
+
+**Kaggle:**
+
+```python
+DATA_ROOT = Path("/kaggle/input/competitions/rsna-breast-cancer-detection")
+REPO_ROOT = Path("/kaggle/input/datasets/kamalalqedra/rnsa-task/RNSA_task")
+OUTPUT_DIR = Path("/kaggle/working/artifacts")
+CACHED_FEATURES_PATH = Path("/kaggle/input/datasets/kamalalqedra/features/cc_features.npz")
+```
+
+The Kaggle paths are examples. Update them to match the actual notebook inputs. `REPO_ROOT` must contain the `src/` and `tests/` directories.
+
+## 4. Experiment pipeline
+
+1. Select eligible CC-view images and construct a patient-level 70/15/15 training, validation and test split.
+2. Preprocess the mammograms and extract 512-dimensional features using a frozen ImageNet-pretrained ResNet-18.
+3. Train the baseline classification head and the age-reweighted classification head on the same features.
+4. Select model-specific validation thresholds at a target sensitivity of 85% and evaluate the held-out test set by age group.
+5. Estimate uncertainty using patient-level bootstrapping and perform the exploratory density analysis.
+
+### 4.1. Experimental configuration
+
+| Setting | Value |
+| --- | --- |
+| Mammogram view | CC |
+| Patient-level split | 70% train / 15% validation / 15% test |
+| Age groups | Under 60 / 60 or older |
+| Split and training seeds | 42 |
+| Backbone | Frozen ImageNet-pretrained ResNet-18 |
+| Input image size | 512 × 512 |
+| Feature dimension | 512 |
+| Classification head | Linear layer |
+| Loss | Binary cross-entropy with logits |
+| Optimizer | Adam |
+| Learning rate | 0.001 |
+| Classification batch size | 256 |
+| Training epochs | 50 |
+| Checkpoint selection | Lowest unweighted validation BCE |
+| Threshold target | 85% pooled validation sensitivity per model |
+| Bootstrap resamples | 2,000 patient-level resamples |
+| Confidence level | 95% |
+
+### 4.2. Methodological choices
+
+- **Controlled comparison:** Both heads use identical image features, patient splits, architecture and training settings. Age-group reweighting is the only intentional training change. Age and density are not classifier inputs.
+- **Age-group reweighting:** A training image in cancer class `y` and age group `a` receives weight `N_y / (2 × N_y,a)`, where the counts refer only to training images. This equalizes total age-group weights within each cancer class while preserving the total class weight. Validation and test predictions are not reweighted.
+- **Fairness evaluation:** Multiple eligible CC image scores are averaged at breast level. Each model's threshold is chosen on pooled validation data and held fixed for both test age groups. Comparing at the same target validation sensitivity provides a consistent operating-point selection rule without tuning on test data.
+- **Uncertainty and density:** Patient-level bootstrap confidence intervals account for correlation between breasts from the same patient. The density-stratified analysis reuses the fixed test predictions and is exploratory, especially where cancer-positive subgroup counts are small.
+
+DICOM preprocessing reference: [RSNA competition winning solution](https://github.com/dangnh0611/kaggle_rsna_breast_cancer). Its released mammography model weights are not used in this experiment.
+
+## 5. Reproducing the experiment
+
+For local execution, launch JupyterLab from the repository root:
+
+```bash
+jupyter lab
+```
+
+Open `run.ipynb`. On Kaggle, use the notebook prepared in Section 2.2.
+
+### 5.1. Train both heads using precomputed features
+
+Use this option to skip DICOM preprocessing and feature extraction. Make sure the cache and dataset paths are configured as described in Section 3.
+
+Set:
+
+```python
+EXTRACT_FEATURES = False
+```
+
+Run all cells in order. This recreates the cohort and fixed patient split, loads the cached features, trains both classification heads, and runs the evaluation.
+
+### 5.2. Reproduce from scratch
+
+Ensure that the RSNA training mammograms are available and a GPU is enabled.
+
+Set:
+
+```python
+EXTRACT_FEATURES = True
+```
+
+Run all cells in order. The notebook creates a new feature cache at `OUTPUT_DIR/cc_features.npz` before training and evaluating both classification heads.
+
+Keep the supplied experimental settings unchanged, particularly `SPLIT_SEED = 42`, `SEED = 42`, `IMAGE_SIZE = 512`, and `TARGET_SENSITIVITY = 0.85`. Results can vary slightly across hardware and package versions.
+
+## 6. Generated outputs
+
+The notebook saves the main artifacts to `OUTPUT_DIR`:
+
+| File | Description |
+| --- | --- |
+| `patient_splits.csv` | Patient-level split assignments |
+| `cohort_statistics.csv` | Cohort counts |
+| `cc_image_manifest.csv` | Eligible CC images |
+| `cc_features.npz` | Feature cache, when generated |
+| `baseline_head.pt` | Baseline head checkpoint |
+| `age_reweighted_head.pt` | Reweighted head checkpoint |
+| `baseline_breast_predictions.csv` | Baseline breast-level scores |
+| `age_reweighted_breast_predictions.csv` | Reweighted breast-level scores |
+| `breast_predictions.csv` | Combined breast-level predictions |
+
+The evaluation metrics, bootstrap confidence intervals and density comparison tables are displayed in the notebook.
+
+Raw mammograms must not be uploaded to the repository. Check the [competition rules](https://www.kaggle.com/competitions/rsna-breast-cancer-detection/rules) before publishing derived data.
