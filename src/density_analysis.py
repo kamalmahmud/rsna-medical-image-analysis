@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from .evaluation import AGE_GROUPS, BREAST, MODELS,_confusion_rates
+from .evaluation import AGE_GROUPS, BREAST, MODELS, confusion_rates
 
 
 DENSITY_GROUPS = ["A/B", "C/D"]
@@ -30,11 +30,6 @@ def load_test_rows(manifest_path, predictions_path):
     )
 
 
-def subgroup_error_rates(y_true, predictions):
-    """Return confusion counts; report undefined rates when a class is absent."""
-    return _confusion_rates(y_true, predictions)
-
-
 def summarize_density(test):
     """Compare both age groups separately in A/B and C/D density strata."""
     age_rows, gap_rows = [], []
@@ -46,7 +41,7 @@ def summarize_density(test):
                     test["density_group"].eq(density_group)
                     & test["age_group"].eq(age_group)
                 ]
-                metrics = subgroup_error_rates(subgroup["cancer"], subgroup[f"{model}_prediction"])
+                metrics = confusion_rates(subgroup["cancer"], subgroup[f"{model}_prediction"])
                 age_rows.append({
                     "density_group": density_group,
                     "model": model,

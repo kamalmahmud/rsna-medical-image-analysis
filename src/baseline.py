@@ -18,6 +18,10 @@ def load_inputs(manifest_path, features_path):
     )
     with np.load(features_path, allow_pickle=False) as cache:
         features = cache["features"]
+        if features.shape != (len(manifest), 512) or features.dtype != np.float32:
+            raise ValueError("Expected one float32 512-dimensional feature vector per image.")
+        if not np.isfinite(features).all():
+            raise ValueError("Feature cache contains non-finite values.")
         np.testing.assert_array_equal(
             cache["patient_id"], manifest["patient_id"].to_numpy(dtype=str)
         )

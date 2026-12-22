@@ -1,4 +1,3 @@
-"""Step 3: breast-level evaluation using validation-selected thresholds."""
 import math
 from pathlib import Path
 import numpy as np
@@ -71,7 +70,7 @@ def select_threshold(y_true, scores, target_sensitivity):
     achieved_sensitivity = float((positives >= threshold).mean())
     return threshold, achieved_sensitivity
 
-def _confusion_rates(y_true, predictions):
+def confusion_rates(y_true, predictions):
     """Confusion counts and rates; a rate is NaN if its class is absent."""
     positive = np.asarray(y_true) == 1
     predicted_positive = np.asarray(predictions) == 1
@@ -93,7 +92,7 @@ def _confusion_rates(y_true, predictions):
 
 def error_rates(y_true, predictions):
     """Confusion counts with class-specific denominators."""
-    result = _confusion_rates(y_true, predictions)
+    result = confusion_rates(y_true, predictions)
     if not result["positive_breasts"] or not result["negative_breasts"]:
         raise ValueError("Both cancer classes are required for FNR and FPR.")
     return result

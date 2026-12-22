@@ -8,7 +8,7 @@ from torch import nn
 from torch.utils.data import Dataset, DataLoader
 from torchvision.models import resnet18, ResNet18_Weights
 from tqdm import tqdm
-from src.prepocessing import prepare_dicom, preprocess_gpu
+from src.preprocessing import prepare_dicom, preprocess_gpu
 
 KEYS = ["patient_id", "image_id"]
 SPLITS = ["train", "val", "test"]

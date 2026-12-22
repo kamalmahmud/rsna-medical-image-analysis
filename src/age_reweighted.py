@@ -12,19 +12,6 @@ AGE_GROUPS = ["under_60", "60_or_older"]
 WEIGHT_RULE = "N_y / (2 * N_y,a)"
 
 
-def training_age_rows(manifest_path, manifest):
-    """Read age groups in the same order as the cached features."""
-    keys = ["patient_id", "image_id"]
-    ages = pd.read_csv(
-        manifest_path, usecols=keys + ["age_group"],
-        dtype={"patient_id": str, "image_id": str},
-    )
-    pd.testing.assert_frame_equal(ages[keys], manifest[keys])
-
-    rows = manifest.assign(age_group=ages["age_group"])
-    return rows.loc[rows["split"].eq("train"), ["patient_id", "split", "cancer", "age_group"]]
-
-
 def compute_age_weights(train_rows):
     """Balance age groups within each cancer class, using training images only."""
     if train_rows.empty or not train_rows["split"].eq("train").all():
@@ -55,7 +42,8 @@ def run_age_reweighted(manifest_path, features_path, output_dir, *,
                        seed, learning_rate, batch_size, epochs):
 
     features, manifest = load_inputs(manifest_path, features_path)
-    weights, weight_table = compute_age_weights(training_age_rows(manifest_path, manifest))
+    train_rows = manifest.loc[manifest["split"].eq("train")]
+    weights, weight_table = compute_age_weights(train_rows)
 
     # Same training procedure as the baseline, with the age weights added.
     head, history, best_epoch = train_head(
