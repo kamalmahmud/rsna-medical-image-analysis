@@ -11,7 +11,8 @@ Dataset: [RSNA Screening Mammography Breast Cancer Detection (Kaggle)](https://w
 3. [Data setup](#3-data-setup)
 4. [Experiment pipeline](#4-experiment-pipeline)
 5. [Reproducing the experiment](#5-reproducing-the-experiment)
-6. [Generated outputs](#6-generated-outputs)
+6. [Results](#6-results)
+7. [Generated outputs](#7-generated-outputs)
 
 ## 1. Repository structure
 
@@ -53,10 +54,7 @@ Install CUDA-compatible PyTorch and torchvision following the [PyTorch installat
 
 ```bash
 python -m pip install -r requirements.txt
-python -c "import torch; print(torch.cuda.is_available())"
 ```
-
-Confirm that the GPU check returns `True` before extracting features. Install JupyterLab if it is not already available.
 
 ### 2.2. Kaggle setup
 
@@ -92,18 +90,17 @@ Only `train.csv` is needed from the original dataset when using a compatible pre
 
 ### 3.2. Precomputed features (optional)
 
-To skip feature extraction, use `cc_features.npz` from the [feature cache dataset](https://www.kaggle.com/datasets/kamalalqedra/features) if access is available.
+To skip feature extraction, use `cc_features.npz` from the [feature cache dataset](https://www.kaggle.com/datasets/kamalalqedra/features-2).
 
 - **Kaggle:** attach the feature dataset as an input.
 - **Local:** download the cache into `data/features/cc_features.npz`.
 
-With the [authenticated Kaggle CLI](https://github.com/Kaggle/kaggle-cli), the optional cache can be downloaded using:
+With the [authenticated Kaggle CLI](https://github.com/Kaggle/kaggle-cli), the cache can be downloaded using:
 
 ```bash
 kaggle datasets download kamalalqedra/features -p data/features --unzip
 ```
-
-If the cache is unavailable, follow the fresh-extraction procedure in Section 5.2. Do not use a cache from a different cohort, image order or preprocessing configuration.
+Do not use a cache from a different cohort, image order or preprocessing configuration.
 
 ### 3.3. Configure paths
 
@@ -130,6 +127,19 @@ CACHED_FEATURES_PATH = Path("/kaggle/input/datasets/kamalalqedra/features/cc_fea
 The Kaggle paths are examples. Update them to match the actual notebook inputs. `REPO_ROOT` must contain the `src/` and `tests/` directories.
 
 ## 4. Experiment pipeline
+
+```mermaid
+flowchart TD
+    A["RSNA training data · CC-view cohort"] --> B["Fixed patient-level train / validation / test split"]
+    B --> C["DICOM preprocessing + frozen ResNet-18"]
+    C --> D["Shared image feature cache"]
+    D -->|"Training features"| E["Baseline head"]
+    D -->|"Training features"| F["Age-reweighted head"]
+    E --> G["Breast-level scores and validation thresholds"]
+    F --> G
+    G --> H["Held-out test · age-group error rates"]
+    H --> I["Patient bootstrap + exploratory density analysis"]
+```
 
 1. Select eligible CC-view images and construct a patient-level 70/15/15 training, validation and test split.
 2. Preprocess the mammograms and extract 512-dimensional features using a frozen ImageNet-pretrained ResNet-18.
@@ -204,7 +214,23 @@ Run all cells in order. The notebook creates a new feature cache at `OUTPUT_DIR/
 
 Keep the supplied experimental settings unchanged, particularly `SPLIT_SEED = 42`, `SEED = 42`, `IMAGE_SIZE = 512`, and `TARGET_SENSITIVITY = 0.85`. Results can vary slightly across hardware and package versions.
 
-## 6. Generated outputs
+## 6. Results
+
+Held-out test results from the original run on 3,572 breasts, including 73 cancer-positive breasts.
+
+| Metric | Baseline | Age-reweighted |
+| --- | ---: | ---: |
+| AUROC | 0.6389 | 0.6183 |
+| AUPRC (average precision) | 0.0314 | 0.0283 |
+| FNR, under 60 | 20.83% (5/24) | 16.67% (4/24) |
+| FNR, 60 or older | 14.29% (7/49) | 16.33% (8/49) |
+| Absolute FNR gap | 6.55 pp | 0.34 pp |
+| Total missed cancers | 12 | 12 |
+| Total false positives | 2,295 | 2,436 |
+
+The observed FNR gap narrowed, with one fewer missed cancer in the younger group and one additional missed cancer in the older group. Total missed cancers were unchanged, false positives increased, and AUROC and AUPRC decreased. The small cancer-positive sample and wide bootstrap confidence intervals limit the strength of the conclusion.
+
+## 7. Generated outputs
 
 The notebook saves the main artifacts to `OUTPUT_DIR`:
 
