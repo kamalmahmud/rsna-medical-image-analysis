@@ -185,7 +185,6 @@ For local execution, launch JupyterLab from the repository root:
 ```bash
 jupyter lab
 ```
-
 Open `run.ipynb`. On Kaggle, use the notebook prepared in Section 2.2.
 
 ### 5.1. Train both heads using precomputed features

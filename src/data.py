@@ -20,17 +20,17 @@ def prepare_cohort(raw):
     if not cc["laterality"].isin(["L", "R"]).all():
         raise ValueError("Unexpected or missing laterality on a CC image.")
 
-    # 3. Recover patient ages from all available views
+    # 3. Validate age consistency across patient records
     eligible = raw.loc[raw["patient_id"].isin(cc["patient_id"])]
-    ages = eligible.groupby("patient_id")["age"]
-
-    if (ages.nunique() > 1).any():
+    if (eligible.groupby("patient_id")["age"].nunique() > 1).any():
         raise ValueError("Conflicting patient ages. Review before proceeding.")
 
-    cc["patient_age"] = cc["patient_id"].map(ages.first())
+    # 4. Exclude patients with missing CC age; do not recover or impute age
+    unknown_age_patients = cc.loc[cc["age"].isna(), "patient_id"]
+    known_age = ~cc["patient_id"].isin(unknown_age_patients)
 
-    # 4. Separate known and unknown ages
-    known_age = cc["patient_age"].notna()
+    # Keep the existing manifest column without changing the recorded age
+    cc["patient_age"] = cc["age"]
 
     excluded = cc.loc[~known_age].copy()
     cc = cc.loc[known_age].copy()

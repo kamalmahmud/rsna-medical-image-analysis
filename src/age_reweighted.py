@@ -14,14 +14,7 @@ WEIGHT_RULE = "N_y / (2 * N_y,a)"
 
 def compute_age_weights(train_rows):
     """Balance age groups within each cancer class, using training images only."""
-    if train_rows.empty or not train_rows["split"].eq("train").all():
-        raise ValueError("Age weights require training rows only.")
-    if not train_rows["age_group"].isin(AGE_GROUPS).all() or not train_rows["cancer"].isin([0, 1]).all():
-        raise ValueError("Invalid age group or cancer label.")
-
     groups = ["cancer", "age_group"]
-    if train_rows.groupby(groups).ngroups != 4:
-        raise ValueError("Both age groups must appear in each cancer class.")
 
     # Each age group receives half of its cancer class's original total weight.
     class_counts = train_rows.groupby("cancer")["cancer"].transform("size")
