@@ -39,8 +39,13 @@ def aggregate_breast_scores(image_rows, scores):
         score=("score", "mean"),
         n_images=("score", "size"),
     )
+def class_weights(manifest):
+    """N / (2 * N_y), from training images only."""
+    train = manifest.loc[manifest["split"].eq("train")]
+    n_y = train.groupby("cancer")["cancer"].transform("size")
+    return (len(train) / (2 * n_y)).to_numpy(dtype=np.float32)
 
-def train_head(features, manifest, *, seed, learning_rate, batch_size, epochs, train_weights=None):
+def train_head(features, manifest, *, seed, learning_rate, batch_size, epochs, train_weights=None,weight_decay=0.0,head_fn = None):
     torch.manual_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -67,8 +72,9 @@ def train_head(features, manifest, *, seed, learning_rate, batch_size, epochs, t
     x_val = torch.from_numpy(features[val]).to(device)
     y_val = torch.from_numpy(labels[val]).to(device)
 
-    head = nn.Linear(512, 1).to(device)
-    optimizer = torch.optim.Adam(head.parameters(), lr=learning_rate)
+    head = (head_fn() if head_fn else nn.Linear(512, 1)).to(device)
+    optimizer = torch.optim.Adam(head.parameters(), lr=learning_rate,
+                                 weight_decay=weight_decay)
     criterion = nn.BCEWithLogitsLoss(reduction="none")
     best_loss = float("inf")
     history = []
@@ -121,6 +127,7 @@ def run_baseline(manifest_path, features_path, output_dir, *,
     head, history, best_epoch = train_head(
         features, manifest, seed=seed, learning_rate=learning_rate,
         batch_size=batch_size, epochs=epochs,
+        train_weights=class_weights(manifest),
     )
     predictions = predict_breasts(head, features, manifest)
 

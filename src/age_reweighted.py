@@ -9,17 +9,16 @@ from .baseline import load_inputs, predict_breasts, train_head
 
 
 AGE_GROUPS = ["under_60", "60_or_older"]
-WEIGHT_RULE = "N_y / (2 * N_y,a)"
+WEIGHT_RULE = "N / (4 * N_y,a)"
 
 
 def compute_age_weights(train_rows):
     """Balance age groups within each cancer class, using training images only."""
     groups = ["cancer", "age_group"]
 
-    # Each age group receives half of its cancer class's original total weight.
-    class_counts = train_rows.groupby("cancer")["cancer"].transform("size")
+    # Class weighting and age reweighting combined: each class-age cell gets N/4.
     group_counts = train_rows.groupby(groups)["cancer"].transform("size")
-    weights = (class_counts / (2 * group_counts)).to_numpy(dtype=np.float32)
+    weights = (len(train_rows) / (4 * group_counts)).to_numpy(dtype=np.float32)
 
     # Report the actual weights used in training.
     table = train_rows[groups].assign(weight=weights.astype(np.float64))
