@@ -70,4 +70,3 @@ artifacts/cc_image_manifest.csv
 artifacts/cohort_statistics.csv
 artifacts/baseline_breast_predictions.csv
 artifacts/age_reweighted_breast_predictions.csv
-artifacts/RSNA_Age_Group_Fairness_Report.docx
